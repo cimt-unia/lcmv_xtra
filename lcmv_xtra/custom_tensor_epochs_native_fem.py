@@ -4,6 +4,9 @@ Custom Voxel Epoch Tensor Assembly (FEM Native Space).
 =====================================================================
 Extracts time courses from user-defined MNI coordinates per epoch,
 producing a 4D tensor: (Subjects, ROIs, Epochs, Time_per_epoch).
+
+Uses flexible FEM file discovery via validate_fem_anatomy to support
+both flat and legacy subdirectory output structures.
 """
 
 import os
@@ -16,7 +19,10 @@ from scipy import signal
 from typing import List, Dict, Optional, Tuple, Literal
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from .source_estimation_epochs_native_fem import execute_source_estimation_epochs_native_fem
+from .source_estimation_epochs_native_fem import (
+    execute_source_estimation_epochs_native_fem,
+    validate_fem_anatomy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +30,7 @@ METERS_TO_MILLIMETERS: float = 1000.0
 DEFAULT_RADIUS_MM: float = 5.0
 DEFAULT_TARGET_SFREQ: float = 250.0
 DEFAULT_MINDIST_MM: float = 2.0
+
 
 # =============================================================================
 # COORDINATE TRANSFORMATION UTILITIES
@@ -38,13 +45,14 @@ def transform_mni_to_native_space(
     """
     tal_xfm = mne.read_talxfm(subject, subjects_dir=str(subjects_dir))
     inv_tal = mne.transforms.invert_transform(tal_xfm)
-    
+
     # MNE's apply_trans strictly requires meters
     coords_m = np.atleast_2d(mni_coords_mm) / 1000.0
     native_coords_m = mne.transforms.apply_trans(inv_tal, coords_m)
-    
+
     # Convert back to mm
     return native_coords_m * 1000.0
+
 
 # =============================================================================
 # ROI EXTRACTION (Mirrored exactly from working BEM script)
@@ -60,7 +68,7 @@ def extract_custom_roi_time_courses(
     Extract time courses from user-defined coordinates.
     """
     stc_data = np.abs(stc.data) if np.iscomplexobj(stc.data) else stc.data
-    
+
     # ⚠️ CRITICAL FIX: MNE stores VolSourceEstimate vertices as a list containing one array.
     # We must extract the first element [0] to get the actual 1D array of indices.
     if isinstance(stc, mne.VolSourceEstimate):
@@ -97,6 +105,7 @@ def extract_custom_roi_time_courses(
 
     return np.vstack(time_courses), roi_names
 
+
 # =============================================================================
 # SINGLE SUBJECT PROCESSING
 # =============================================================================
@@ -107,7 +116,8 @@ def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
         verbose, reg, mindist,
         noise_cov_method, baseline_tmin, baseline_tmax,
         data_cov_tmin, data_cov_tmax, compute_noise_cov,
-        mni_roi_coordinates, radius_mm, mode, coregister
+        mni_roi_coordinates, radius_mm, mode, coregister,
+        fwd_path, src_path,
     ) = args
 
     try:
@@ -115,13 +125,13 @@ def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
         logger.info(f"[{sid}] Transforming MNI coordinates to Native Surface RAS via inverse Talairach...")
         mni_coords_array = np.array(list(mni_roi_coordinates.values()))
         roi_names_list = list(mni_roi_coordinates.keys())
-        
+
         native_coords_array = transform_mni_to_native_space(
             mni_coords_array, sid, subjects_dir
         )
-        
+
         native_roi_coordinates = {
-            name: coord.tolist() 
+            name: coord.tolist()
             for name, coord in zip(roi_names_list, native_coords_array)
         }
         logger.info(f"[{sid}] Coordinate transformation complete.")
@@ -144,17 +154,21 @@ def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
             data_cov_tmax=data_cov_tmax,
             compute_noise_cov=compute_noise_cov,
             coregister=coregister,
+            fwd_path=fwd_path,
+            src_path=src_path,
         )
 
         subject_output = Path(metadata['subject_output'])
         n_epochs = metadata['n_epochs']
-        
-        # 3. Load native FEM source space (VOLUMETRIC)
-        src_file = simnibs_dir / f"fem_vol_{sid}" / f"{sid}_vol_leadfield-src.fif"
-        if not src_file.exists():
-            raise FileNotFoundError(f"Missing volumetric source space: {src_file}. Run 02b_volumetric first.")
+
+        # 3. Load native FEM source space using flexible discovery
+        # ✅ FIXED: Uses validate_fem_anatomy instead of hardcoded path
+        _, src_file = validate_fem_anatomy(
+            sid, simnibs_dir, fwd_path=fwd_path, src_path=src_path
+        )
+        logger.info(f"[{sid}] Loading volumetric source space from {src_file}")
         src = mne.read_source_spaces(str(src_file))
-        
+
         stc_dir = subject_output / "native_stcs"
         stc_pattern = "source_estimate_LCMV_epoch_{i:03d}_native.h5"
         logger.info(f"[{sid}] Extracting from FEM NATIVE STCs using transformed coordinates.")
@@ -189,6 +203,7 @@ def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
     except Exception as e:
         logger.error(f"Failed {sid}: {e}", exc_info=True)
         return {"subject_id": sid, "success": False}
+
 
 # =============================================================================
 # TENSOR ASSEMBLY
@@ -233,7 +248,7 @@ def save_custom_tensor_epochs_native_fem(
     roi_names = all_subject_data[0]['roi_names']
 
     output_path = output_dir / f"tensor_{task_name}_custom_epochs_fem_native.npz"
-    
+
     np.savez_compressed(
         output_path,
         data=stacked,
@@ -274,9 +289,18 @@ def assemble_custom_tensor_epochs_native_fem(
     data_cov_tmax: Optional[float] = None,
     compute_noise_cov: bool = True,
     coregister: bool = True,
+    fwd_path: Optional[Path] = None,
+    src_path: Optional[Path] = None,
 ) -> Optional[Path]:
     """
     Assemble a 4D custom ROI epoch tensor using SimNIBS volumetric FEM forward models.
+
+    Parameters
+    ----------
+    fwd_path : Path, optional
+        Explicit path to forward solution .fif. Overrides simnibs_dir auto-discovery.
+    src_path : Path, optional
+        Explicit path to source space .fif. Overrides simnibs_dir auto-discovery.
     """
     if data_index.empty:
         return None
@@ -290,7 +314,8 @@ def assemble_custom_tensor_epochs_native_fem(
             verbose, reg, mindist,
             noise_cov_method, baseline_tmin, baseline_tmax,
             data_cov_tmin, data_cov_tmax, compute_noise_cov,
-            mni_roi_coordinates, radius_mm, mode, coregister
+            mni_roi_coordinates, radius_mm, mode, coregister,
+            fwd_path, src_path,
         )
         for _, row in data_index.iterrows()
     ]
@@ -314,7 +339,7 @@ def assemble_custom_tensor_epochs_native_fem(
 
     if all_subject_data:
         return save_custom_tensor_epochs_native_fem(
-            all_subject_data, task_name, output_dir, 
+            all_subject_data, task_name, output_dir,
             target_sfreq=target_sfreq,
         )
     return None
