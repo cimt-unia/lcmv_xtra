@@ -5,7 +5,7 @@ import json
 import logging
 import numpy as np
 from pathlib import Path
-from typing import Dict, Tuple, Optional, List
+from typing import Dict, Tuple, Optional, List, Union
 
 # Import shared utilities from the standard epochs module
 from .source_estimation_epochs import (
@@ -54,23 +54,80 @@ def _run_coregistration_native(info: mne.Info, ch_pos: Dict, subject: str,
 
     mne.write_trans(str(trans_file), coreg.trans, overwrite=True)
     return coreg.trans, {'mean': mean_err, 'median': median_err, 'max': max_err}
-                                   
 
 
-def validate_fem_anatomy(subject_id: str, simnibs_dir: Path) -> Tuple[Path, Path]:
-    """Validate SimNIBS FEM forward solution and source space."""
-    # ⚠️ UPDATED: Point to the new volumetric directory and filenames
-    fem_dir = simnibs_dir / f"fem_vol_{subject_id}"
-    fwd_file = fem_dir / f"{subject_id}_vol_leadfield-fwd.fif"
-    src_file = fem_dir / f"{subject_id}_vol_leadfield-src.fif"
+def validate_fem_anatomy(
+    subject_id: str,
+    simnibs_dir: Path,
+    fwd_path: Optional[Path] = None,
+    src_path: Optional[Path] = None,
+) -> Tuple[Path, Path]:
+    """
+    Validate SimNIBS FEM forward solution and source space.
     
-    if not (fwd_file.exists() and src_file.exists()):
-        raise FileNotFoundError(
-            f"Missing VOLUMETRIC FEM files for {subject_id} in {fem_dir}. "
-            "Please run 02b_volumetric_fem_and_export.py first."
-        )
-    return fwd_file, src_file
+    Supports three discovery modes (checked in order):
+      1. Explicit paths: If fwd_path and src_path are provided, use them directly.
+      2. Flat directory: If simnibs_dir contains the expected files at its root,
+         treat simnibs_dir as the FEM output directory itself.
+      3. Legacy subdirectory: Fall back to simnibs_dir/fem_vol_{subject_id}/ for
+         backward compatibility with older pipeline outputs.
          
+    Parameters
+    ----------
+    subject_id : str
+        Subject identifier (e.g., "sub-DP02").
+    simnibs_dir : Path
+        Base SimNIBS directory OR direct FEM output directory.
+    fwd_path : Path, optional
+        Explicit path to forward solution .fif file. Overrides auto-discovery.
+    src_path : Path, optional
+        Explicit path to source space .fif file. Overrides auto-discovery.
+        
+    Returns
+    -------
+    Tuple[Path, Path]
+        Validated (forward_file, source_space_file) paths.
+    """
+    # Mode 1: Explicit paths provided
+    if fwd_path is not None and src_path is not None:
+        fwd_file = Path(fwd_path)
+        src_file = Path(src_path)
+        if not (fwd_file.exists() and src_file.exists()):
+            raise FileNotFoundError(
+                f"Explicitly provided FEM files not found:\n"
+                f"  fwd: {fwd_file}\n"
+                f"  src: {src_file}"
+            )
+        return fwd_file, src_file
+
+    # Expected filenames based on 02b_volumetric_fem_and_export.py output convention [1]
+    fwd_name = f"{subject_id}_vol_leadfield-fwd.fif"
+    src_name = f"{subject_id}_vol_leadfield-src.fif"
+
+    # Mode 2: Flat directory — files exist directly in simnibs_dir
+    flat_fwd = simnibs_dir / fwd_name
+    flat_src = simnibs_dir / src_name
+    if flat_fwd.exists() and flat_src.exists():
+        return flat_fwd, flat_src
+
+    # Mode 3: Legacy subdirectory fallback
+    legacy_dir = simnibs_dir / f"fem_vol_{subject_id}"
+    legacy_fwd = legacy_dir / fwd_name
+    legacy_src = legacy_dir / src_name
+    if legacy_fwd.exists() and legacy_src.exists():
+        return legacy_fwd, legacy_src
+
+    # Nothing found — provide actionable error message
+    raise FileNotFoundError(
+        f"Missing VOLUMETRIC FEM files for {subject_id}. Searched:\n"
+        f"  1. Explicit paths: not provided\n"
+        f"  2. Flat dir:       {flat_fwd}\n"
+        f"  3. Legacy subdir:  {legacy_fwd}\n"
+        f"Please run 02b_volumetric_fem_and_export.py first, or pass "
+        f"fwd_path/src_path explicitly."
+    )
+
+
 def lcmv_beamformer_epochs_native_fem(
     epochs: mne.Epochs,
     ch_pos: Dict,
@@ -80,7 +137,7 @@ def lcmv_beamformer_epochs_native_fem(
     subject_id: str,
     task: str,
     reg: float = 0.05,
-    mindist: float = 2.0, 
+    mindist: float = 2.0,
     n_jobs: int = 1,
     verbose: bool = False,
     noise_cov_method: str = 'shrunk',
@@ -91,22 +148,33 @@ def lcmv_beamformer_epochs_native_fem(
     compute_noise_cov: bool = True,
     coregister: bool = True,
     trans_file: Optional[Path] = None,
+    fwd_path: Optional[Path] = None,
+    src_path: Optional[Path] = None,
 ) -> Dict:
     """
     Run epoch-based LCMV source estimation using a precomputed SimNIBS FEM forward model.
+    
+    Parameters
+    ----------
+    fwd_path : Path, optional
+        Explicit path to forward solution. Overrides simnibs_dir auto-discovery.
+    src_path : Path, optional
+        Explicit path to source space. Overrides simnibs_dir auto-discovery.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     log = _setup_logger(subject_id, task, output_dir, verbose)
-    
+
     log.info(f"{'='*60}")
     log.info(f"FEM-BASED LCMV Epoch Source Estimation: {subject_id} - {task}")
     log.info(f"{'='*60}")
 
     # 1. Load Precomputed FEM Forward Solution (With Cross-Version Workaround)
-    fem_fwd_file, _ = validate_fem_anatomy(subject_id, simnibs_dir)
+    fem_fwd_file, _ = validate_fem_anatomy(
+        subject_id, simnibs_dir, fwd_path=fwd_path, src_path=src_path
+    )
     log.info(f"Loading precomputed FEM forward solution from {fem_fwd_file}...")
-    
+
     try:
         fwd = mne.read_forward_solution(str(fem_fwd_file))
     except ValueError as e:
@@ -116,7 +184,7 @@ def lcmv_beamformer_epochs_native_fem(
             trans_path = simnibs_dir / "head_ras-trans.fif"
             trans = mne.read_trans(str(trans_path))
             mri_head_t = mne.transforms.invert_transform(trans)
-            
+
             # Monkey-patch the reader to bypass the strict check safely
             import mne.forward.forward as _fwd_mod
             _orig = _fwd_mod._read_forward_meas_info
@@ -129,27 +197,26 @@ def lcmv_beamformer_epochs_native_fem(
                     if 'dev_head_t' not in info or info['dev_head_t'] is None:
                         info['dev_head_t'] = mne.transforms.Transform('meg', 'head', np.eye(4))
                     return info
-                    
+
             _fwd_mod._read_forward_meas_info = _patched
             try:
                 fwd = mne.read_forward_solution(str(fem_fwd_file))
             finally:
                 _fwd_mod._read_forward_meas_info = _orig
-            
+
             # ⚠️ FIX: Inject ONLY at the top level.
-            # MNE's Info object blocks direct assignment to info['mri_head_t'].
             fwd['mri_head_t'] = mri_head_t
             log.info("Successfully injected MRI/head transform via workaround.")
         else:
             raise
-    
+
     # Extract source space directly from the forward object
-    src_native = fwd['src'] 
+    src_native = fwd['src']
 
     # 2. Coregistration (Run purely for metadata/error tracking)
     if trans_file is None:
         trans_file = output_dir / f'{subject_id}-trans.fif'
-    
+
     if coregister:
         log.info("Running ICP coregistration to native MRI (for metadata)...")
         trans, coreg_errors = _run_coregistration_native(
@@ -173,7 +240,7 @@ def lcmv_beamformer_epochs_native_fem(
         epochs_eeg, tmin=data_cov_tmin, tmax=data_cov_tmax,
         method='oas', rank=None, n_jobs=n_jobs, verbose=False
     )
-    
+
     noise_cov = None
     if compute_noise_cov:
         log.info(f"Computing NOISE covariance from baseline [{baseline_tmin}, {baseline_tmax}]s...")
@@ -225,6 +292,7 @@ def lcmv_beamformer_epochs_native_fem(
         'covariance_mode': 'separate',
         'subject_output': str(output_dir),
         'native_stcs_dir': str(native_dir),
+        'forward_solution_path': str(fem_fwd_file),
     }
     with open(output_dir / 'pipeline_metadata.json', 'w') as f:
         json.dump(metadata, f, indent=2)
@@ -232,6 +300,7 @@ def lcmv_beamformer_epochs_native_fem(
     log.info(f"FEM native epoch source estimation complete: {output_dir}")
     log.info(f"{'='*60}\n")
     return metadata
+
 
 def execute_source_estimation_epochs_native_fem(
     project_base: Path,
@@ -252,10 +321,12 @@ def execute_source_estimation_epochs_native_fem(
     compute_noise_cov: bool = True,
     coregister: bool = True,
     trans_file: Optional[Path] = None,
+    fwd_path: Optional[Path] = None,
+    src_path: Optional[Path] = None,
 ) -> Dict:
     """High-level orchestrator for FEM-based epoch LCMV source estimation."""
     import lcmv_xtra
-    
+
     project_base = Path(project_base)
     package_dir = Path(lcmv_xtra.__file__).parent
     gpsc_full_path = package_dir / 'data' / 'bel_280' / 'ghw280_from_egig_old.gpsc'
@@ -269,15 +340,18 @@ def execute_source_estimation_epochs_native_fem(
     )
 
     return lcmv_beamformer_epochs_native_fem(
-        epochs=epochs, ch_pos=ch_pos, 
-        subjects_dir=subjects_dir, 
+        epochs=epochs, ch_pos=ch_pos,
+        subjects_dir=subjects_dir,
         simnibs_dir=simnibs_dir,
         output_dir=output_dir, subject_id=subject_id, task=task,
-        reg=reg, mindist=mindist, n_jobs=n_jobs, verbose=verbose, 
+        reg=reg, mindist=mindist, n_jobs=n_jobs, verbose=verbose,
         noise_cov_method=noise_cov_method,
         baseline_tmin=baseline_tmin, baseline_tmax=baseline_tmax,
         data_cov_tmin=data_cov_tmin, data_cov_tmax=data_cov_tmax,
         compute_noise_cov=compute_noise_cov,
         coregister=coregister,
         trans_file=trans_file,
+        fwd_path=fwd_path,
+        src_path=src_path,
     )
+
