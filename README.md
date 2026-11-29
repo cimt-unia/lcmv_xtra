@@ -197,6 +197,8 @@ Pipeline modules are named `{forward_model}_{data_type}_{roi_strategy}.py` so th
 | `bem_` | Subject-specific T1 BEM |
 | `fem_` | SimNIBS FEM |
 
+<br>
+
 | Token | Data type | ROI strategy |
 |---|---|---|
 | `continuous` / `epochs` | Raw FIF / pre-epoched FIF | `posthoc` full inverse + extract · `atlas` CIMT-before-inverse · `custom` MNI coords · `custom_atlas` coords→atlas · `_dl` PyTorch variant |
