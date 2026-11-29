@@ -1,22 +1,28 @@
 # LCMV Source Reconstruction
 
-Linearly Constrained Minimum Variance (LCMV) beamforming for high-density EEG source reconstruction. This library provides a fully automated pipeline optimized for the BEL 280-channel system, featuring atlas-constrained inverse modeling, physics-informed neural beamforming, and batch-ready tensor assembly.
+Linearly Constrained Minimum Variance (LCMV) beamforming for high-density EEG source reconstruction. This library provides a fully automated pipeline optimized for the BEL 280-channel system, featuring atlas-constrained inverse modeling, physics-informed neural beamforming, subject-specific BEM/FEM forward models, and batch-ready tensor assembly.
 
 <br>
 
 #### Key Features
 
 - **BEL 280 Coregistration**: Automated alignment using bundled `.gpsc` digitized electrode coordinates with ICP refinement and outlier rejection.
-- **Three Source Estimation Strategies**:
-  - *Standard*: Full volumetric LCMV + post-hoc atlas extraction.
-  - *Atlas-Constrained*: Forward model reduced to 448 CIMT ROIs *before* inversion (prevents intra-ROI cancellation).
-  - *Neural (PyTorch)*: Physics-constrained autoencoder that refines analytical LCMV weights via reconstruction + variance loss.
-- **Multi-Atlas Support**: CIMT Unified (448 ROIs), Glasser+Tian (414 ROIs), DiFuMo (512 components), and custom MNI coordinates.
-- **Batch Tensor Assembly**: Parallel processing for multi-subject studies with automatic resampling and stacking into 3D/4D tensors.
-- **Connectivity Analysis**: WPLI2-debiased spectral connectivity for motor-basal-executive networks.
-- **Self-Contained**: All atlas templates, channel montages, and fsaverage setup utilities bundled in the package.
+- **Three Forward Models**:
+  - *fsaverage (`avg_`)*: Template-space BEM — fastest, group-level priors.
+  - *Native T1 BEM (`bem_`)*: Subject-specific anatomy via FreeSurfer/MNE.
+  - *SimNIBS FEM (`fem_`)*: Highest-fidelity volume conduction from FEM meshes.
+- **Two Data Types**: `continuous` (raw FIF → single covariance) and `epochs` (pre-epoched FIF → per-epoch covariance windows).
+- **Four ROI Strategies**:
+  - *Posthoc*: Full volumetric LCMV → post-hoc CIMT 448-ROI extraction.
+  - *Atlas-constrained*: Forward model reduced to 448 CIMT ROIs *before* inversion (prevents intra-ROI cancellation).
+  - *Custom MNI*: User-defined MNI coordinates → sphere/single-voxel extraction.
+  - *Custom→Atlas*: Custom coordinates mapped onto the nearest atlas ROIs.
+- **Neural Beamformer (PyTorch)**: Physics-constrained autoencoder that refines analytical LCMV weights via reconstruction + variance loss (`[ml]` extra).
+- **Batch Tensor Assembly**: Parallel multi-subject processing with automatic resampling into 3D `(S,R,T)` or 4D `(S,R,E,T)` `.npz` tensors.
+- **Connectivity & Viz**: WPLI connectivity, CIMT motor-network metadata, MNI/ROI/PSD plotting.
+- **Self-Contained**: CIMT atlas, channel montage, and fsaverage utilities bundled in the package.
 
-> **Note**: Optimized for BEL 280-channel EEG with `fsaverage`, but adaptable to other high-density setups.
+> **Note**: Optimized for BEL 280-channel EEG, but adaptable to other high-density setups. The bundled atlas is **CIMT Unified (448 ROIs)** — the only atlas shipped in `data/`.
 
 <br>
 
@@ -54,7 +60,7 @@ download_fsaverage(fs_dir)  # Downloads anatomy, generates BEM + 5mm volume sour
 
 Choose the strategy that best fits your analysis:
 
-#### Option A: Atlas-Constrained LCMV (Recommended)
+#### Option A: Atlas-Constrained LCMV (Recommended for CIMT)
 Reduces the forward model to 448 CIMT ROIs *before* computing beamformer weights. Output is directly `(448, T)` — no post-hoc extraction needed.
 ```python
 from lcmv_xtra import execute_source_estimation_atlas
@@ -85,7 +91,7 @@ metadata = execute_source_estimation_atlas_pytorch(
 # Saves both W_analytical.npy and W_neural_learned.npy for comparison
 ```
 
-#### Option C: Standard LCMV + Post-Hoc Extraction
+#### Option C: Standard LCMV + Post-Hoc CIMT Extraction
 Full volumetric source estimation followed by atlas-based time course extraction.
 ```python
 from lcmv_xtra import execute_source_estimation, cimt_extraction
@@ -102,20 +108,58 @@ cimt_tc, cimt_labels = cimt_extraction(
     subject_output_dir=metadata['subject_output'],
     fsaverage_dir=metadata['fsaverage_dir'],
 )
+# cimt_tc: (448, n_times); cimt_labels: ROI metadata DataFrame
+```
+
+#### Option D: Subject-Specific Forward Models (BEM / FEM)
+For epochs-based pipelines with native anatomy:
+```python
+from lcmv_xtra import (
+    execute_source_estimation_epochs_native,      # subject T1 BEM
+    execute_source_estimation_epochs_native_fem,  # SimNIBS FEM
+)
+
+meta_bem = execute_source_estimation_epochs_native(
+    project_base=project_base,
+    subject_id='sub-01',
+    task='cue',
+    epochs_file_path='epochs_0_1s/sub-01_cue_clean-epo.fif',
+    subjects_dir=subjects_dir,   # per-subject T1 + coreg transforms
+    reg=0.05, mindist=2.0,
+    data_cov_tmin=0.0, data_cov_tmax=1.0,
+    coregister=True,
+)
 ```
 
 ### Step 3: Batch Tensor Assembly
-Process multiple subjects in parallel and stack into a single tensor:
+Process multiple subjects in parallel and stack into a single tensor. The `data_index` DataFrame needs `subject_id` plus `fif_path` (continuous) **or** `epochs_path` (epochs) — paths relative to `project_base`.
+
 ```python
 import lcmv_xtra as lx
+import pandas as pd
 
+# Continuous data → 3D tensor (S, R, T)
 df = lx.scan_eeg_paths('/path/to/cleaned/', pattern="*_rest_cleaned.fif")
-
-# Atlas-constrained tensor (448 ROIs, no post-hoc extraction)
 lx.assemble_atlas_tensor(df, fs_dir, output_dir, task_name="rest", n_jobs=-1)
+# or posthoc:  lx.assemble_tensor(df, fs_dir, output_dir, task_name="rest", n_jobs=-1)
+# or custom:   lx.assemble_custom_tensor(df, fs_dir, output_dir,
+#                   roi_coordinates=DBS_ROIS, task_name="rest", mode="sphere")
 
-# Or standard tensor with post-hoc CIMT extraction
-lx.assemble_tensor(df, fs_dir, output_dir, task_name="rest", n_jobs=-1)
+# Epochs data → 4D tensor (S, R, E, T)
+df_epo = pd.DataFrame({
+    "epochs_path": ["epochs_0_1s/sub-01_cue_clean-epo.fif"],
+    "subject_id":  ["sub-01"],
+})
+lx.assemble_custom_atlas_tensor_epochs(
+    data_index=df_epo, fs_dir=fs_dir, output_dir=output_dir,
+    roi_coordinates=DBS_ROIS, task_name="cue", project_base=project_base,
+    reg=0.05, data_cov_tmin=0.0, data_cov_tmax=1.0,
+)
+# or posthoc: lx.assemble_tensor_epochs(...)
+# or native:  lx.assemble_custom_tensor_epochs_native(
+#                 ..., subjects_dir=subjects_dir, ...)   # BEM
+#             lx.assemble_custom_tensor_epochs_native_fem(
+#                 ..., subjects_dir=subjects_dir, simnibs_dir=simnibs_dir, ...)
 ```
 
 ### Step 4: Connectivity Analysis
@@ -143,60 +187,95 @@ motor_conn = compute_cimt_motor_connectivity(cimt_tc, band_name="beta")
 
 <br>
 
-## Technical Details
+## Package Organization
 
-### Coregistration
-Three-stage procedure with explicit failure on poor alignment:
-1. **Fiducial alignment** (`FidNz`, `FidT9`, `FidT10`)
-2. **ICP refinement** using all 280 channels as head shape points (nasion weight = 2.0), with outlier rejection (>5 mm MRI distance)
-3. **Final ICP refinement** (nasion weight = 10.0, 20 iterations)
+Pipeline modules are named `{forward_model}_{data_type}_{roi_strategy}.py` so the filename encodes the three orthogonal choices:
 
-Pipeline **fails explicitly** if mean coregistration error exceeds 5 mm. Typical mean error: **~4.86 mm**.
+| Prefix | Forward model |
+|---|---|
+| `avg_` | fsaverage template BEM |
+| `bem_` | Subject-specific T1 BEM |
+| `fem_` | SimNIBS FEM |
 
-### Source Estimation Parameters
-- **Source space**: 5-mm isotropic volume grid bounded by inner skull
-- **Forward model**: Three-shell BEM (`fsaverage-5120-5120-5120-bem-sol.fif`)
-- **Covariance**: OAS-regularized estimate from entire recording (or per-epoch for epoch pipelines)
-- **Beamformer**: Max-power orientation, unit-noise-gain normalization, reduced rank, Tikhonov regularization (λ = 0.05)
-- **Neural refinement**: Smooth L1 reconstruction loss + VICReg variance anti-collapse term, AdamW/ScheduleFree optimizer, early stopping
+| Token | Data type | ROI strategy |
+|---|---|---|
+| `continuous` / `epochs` | Raw FIF / pre-epoched FIF | `posthoc` full inverse + extract · `atlas` CIMT-before-inverse · `custom` MNI coords · `custom_atlas` coords→atlas · `_dl` PyTorch variant |
 
-### Connectivity
-- **Estimator**: WPLI2 debiased with multitaper spectral analysis
-- **Output**: Symmetric matrices with ROI-labeled indices/columns
+**Two-level API** — every pipeline exposes:
+- `execute_source_estimation*` — one subject end-to-end, returns a metadata dict.
+- `assemble_*` / `save_*` — batch over a `data_index` DataFrame (`n_jobs` parallel), resamples to `target_sfreq` (default 250 Hz), writes the study `.npz`.
 
-<br>
+**Tensor contract** — outputs are `.npz` with `data` `(S,R,T)` or `(S,R,E,T)`, `sfreq`, `roi_names` (unicode array), `subject_ids`. These feed directly into `lcmv_stats` (`sp_*` for custom tensors, `cimt_*` for atlas tensors). Save `roi_names` as `np.array(names)`, **not** `dtype=object`.
 
-## 📁 Expected Project Layout
-
-```
-bids_root/
-├── derivatives/
-│   ├── ica/                              # ICA-cleaned FIF files (input)
-│   └── lcmv/                             # Auto-generated by download_fsaverage()
-│       ├── fsaverage/                    # Full fsaverage anatomy + BEM
-│       │   ├── bem/
-│       │   │   └── fsaverage-5120-5120-5120-bem-sol.fif
-│       │   └── mri/T1.mgz
-│       └── fsaverage-vol-5mm-src.fif     # Precomputed volume source space
-└── sub-01/
-    └── eeg/
-        └── sub-01_task-move_eeg.fif      # Raw data (if needed)
-
-```
-
-> 💡 The `derivatives/lcmv/` directory is **created and populated automatically** by `download_fsaverage`. All source estimates are saved in `.h5` format for efficiency.
-
+**Bundled data** (`lcmv_xtra/data/`): `cimt_atlas/` (448-ROI atlas + labels), `bel_280/` (GPSC electrode positions), `fsavg/T1.mgz` (orthoview plotting). Not bundled: fsaverage anatomy (`download_fsaverage`), subject T1s/`subjects_dir`, SimNIBS meshes.
 
 <br>
 
-### Summary of Changes
+## Methodology — Five Computational Stages
 
-| Section | Change | Rationale |
-|---------|--------|-----------|
-| **Header** | Added neural beamformer and batch tensor assembly to feature list | Reflects current library capabilities |
-| **Installation** | Split into core vs `[ml]` variants | Matches new `pyproject.toml` optional dependencies |
-| **Quick Start** | Restructured into 3 source estimation options (A/B/C) | Atlas-constrained is now the recommended default; neural is prominently featured |
-| **Batch Assembly** | Added Step 3 with `assemble_atlas_tensor` | Critical workflow that was missing from README |
-| **Technical Details** | Added neural refinement parameters | Documents loss function, optimizer, and early stopping |
-| **Connectivity** | Simplified to CIMT examples | Reduces clutter; GT/DiFuMo still available but not primary |
-| **Frequency Bands** | Converted to table | More scannable than bullet list |
+The source estimation stage transforms cleaned sensor-level EEG into anatomically localized brain activity, optimized for spatial fidelity of deep subcortical and limbic structures.
+
+### 1. Sensor Space Preparation and Coordinate Normalization
+
+- **Channel Renaming:** Raw EGI labels → E1–E280 so forward routines associate sensors with lead-field columns correctly.
+- **Coordinate Centering:** Sensor positions recentered at origin to reduce floating-point error in high-dimensional matrix ops.
+- **Unit Conversion:** mm → m (MNE forward solver is SI-only).
+- **Fiducial Validation:** Nasion/LPA/RPA must be present — coregistration is undefined without them.
+- **Reference Restoration:** Average reference re-applied if absent (zero-sum potential constraint).
+
+### 2. Coregistration with Outlier-Robust ICP
+
+- **Fiducial-based init** → **Stage 1 ICP** (6 iters, nasion weight 2.0) → **outlier rejection** (>5 mm excluded) → **Stage 2 ICP** (20 iters, nasion weight 10.0).
+- **QC:** mean/median/max error logged; >5 mm mean triggers warning.
+
+### 3. Volumetric Forward Solution
+
+- **Source space:** 5 mm isotropic volume grid (`fsaverage-vol-5mm-src.fif`) covering basal ganglia, thalamus, brainstem, cerebellum.
+- **BEM:** three-layer conductivity model (`fsaverage-5120-5120-5120-bem-sol.fif`).
+- **mindist:** sources <5 mm from inner skull excluded (singular lead-field columns).
+
+### 4. LCMV Beamformer Filter Construction
+
+- **Condition-specific covariance:** computed separately per condition with OAS + `rank=None`. Mixing conditions causes quadratic signal cancellation ($\hat{\sigma}^2 = 1-\rho^2$) — see refs [1][2].
+- **Regularization:** Tikhonov λ=0.05 stabilizes ill-conditioned post-ICA covariances.
+- **Orientation:** `pick_ori='max-power'` for volumetric grids.
+- **Normalization:** unit-noise-gain corrects beamformer depth bias.
+- **`reduce_rank=True`** drops zero-variance subspace components.
+
+### 5. Source Time Course Extraction and Atlas Projection
+
+- Filters applied to continuous (or per-epoch) data at 250/500 Hz.
+- **Posthoc:** voxel-wise STC → mean over voxels inside each of the 448 CIMT ROIs.
+- **Atlas:** ROI-reduced leadfield → direct `(448, T)` output.
+- **Custom:** MNI coordinates → nearest source points (`mode="sphere"` average or `"single"` voxel).
+- JSON metadata per subject records all parameters for reproducibility.
+
+<br>
+
+## Tutorials
+
+`notebooks/` contains runnable examples:
+
+| Location | Content |
+|---|---|
+| `notebooks/README.md` | EEG preprocessing guide (xeeg_kit → FIF → epochs) that produces the inputs this library consumes |
+| `notebooks/Tutorials/` | `cimt_atlas_tensor.py`, `mni_custom_tensor.py`, `coregistration_validation.py`, `visualize_params.py`, `generate_bem_T1.py` |
+| `notebooks/scripts/01–03` | Synthetic-data tutorials: atlas/connectivity, tensor contract, group PSD viz |
+| `notebooks/scripts/04–06` | Pipeline templates reproducing the real OCD atlas/BEM/FEM notebook workflows |
+| `notebooks/usage_example.ipynb`, `viz_example.ipynb` | End-to-end CIMT extraction + visualization walkthroughs |
+
+<br>
+
+## References
+
+1. Kuznetsova, A., Nurislamova, Y., & Ossadtchi, A. (2021). Modified covariance beamformer for solving MEG inverse problem in the environment with correlated sources. *NeuroImage*, 228, 117677. — Quadratic signal cancellation in LCMV with correlated sources.
+2. Sekihara, K., & Nagarajan, S. S. (2008). *Adaptive Spatial Filters for Electromagnetic Brain Imaging*. Springer.
+3. Brookes, M. J., et al. (2012). Optimising experimental design for MEG beamformer imaging. *NeuroImage*, 59(4), 3784–3796.
+4. Hillebrand, A., & Barnes, G. R. (2005). Beamformer analysis of electromagnetic data. *NeuroImage*, 26(4), 1046–1058.
+5. MNE-Python Contributors. `mne.compute_raw_covariance` — `rank=None` behavior post-ICA.
+6. Engemann, D. A., & Gramfort, A. (2015). Automated model selection in covariance estimation. *NeuroImage*, 108, 328–342.
+7. MNE-Python Contributors. Source reconstruction using an LCMV beamformer (official tutorial).
+8. Van Veen, B. D., et al. (1997). Localization of brain electrical activity via LCMV spatial filtering. *IEEE TBME*, 44(9), 867–880.
+9. Borgiotti, G. B., & Kaplan, J. D. (1979). Superresolution in array processing. *IEEE Trans. ASSP*, 27(5), 499–507.
+10. Buschermöhle, M., et al. (2024). Comparing the performance of beamformer algorithms. *NeuroImage*, 288, 120519.
+11. Hillebrand, A., & Barnes, G. R. (2002). Sensitivity of whole-head MEG to adult human cortex. *NeuroImage*, 16(3), 638–650.

@@ -31,12 +31,13 @@ dependencies = [
     "tqdm",
     "numpy>=1.21",
     "scipy",
+    "matplotlib",
     "mne-connectivity",
     "k3d",
 ]
 
 [project.optional-dependencies]
-# Deep learning neural beamformer (dl_beamformer.py)
+# Deep learning neural beamformer (avg_continuous_atlas_dl.py, avg_epochs_atlas_dl.py)
 ml = [
     "torch>=2.0",
     "schedulefree>=1.0",
