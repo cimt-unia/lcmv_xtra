@@ -39,13 +39,12 @@ from .fem_epochs_posthoc import execute_source_estimation_epochs_native_fem
 from .fem_epochs_custom_tensor import assemble_custom_tensor_epochs_native_fem
 
 # FEM Native-Space Atlas-Before-Inverse (SimNIBS Forward Model - Constrained)
+# FEM Native-Space Atlas-Before-Inverse (SimNIBS Forward Model - Constrained)
 from .fem_epochs_atlas import (
-    execute_source_estimation_epochs_native_fem as execute_source_estimation_epochs_native_fem_atlas,
-    lcmv_beamformer_epochs_native_fem as lcmv_beamformer_epochs_native_fem_atlas,
+    execute_source_estimation_epochs_native_fem_atlas,
+    lcmv_beamformer_epochs_native_fem_atlas,
 )
-from .fem_epochs_custom_atlas_tensor import (
-    assemble_custom_tensor_epochs_native_fem as assemble_custom_tensor_epochs_native_fem_atlas,
-)
+from .fem_epochs_custom_atlas_tensor import assemble_custom_tensor_epochs_native_fem_atlas
 
 # Atlas-Constrained Source Estimation & Tensor Assembly (CIMT Before Inverse)
 from .avg_continuous_atlas import (
