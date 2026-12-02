@@ -187,6 +187,12 @@ def lcmv_beamformer_epochs_native_fem_atlas(
     original_rr = src_native[0]['rr'].copy()
     src_native[0]['rr'] = rr_mni_m
     
+    # SimNIBS FEM source spaces often lack 'mri_ras_t'. Inject an identity placeholder
+    # so reduce_leadfield_to_cimt's internal validation passes. The actual atlas
+    # mapping uses our MNI-transformed rr coordinates, not this transform.
+    if 'mri_ras_t' not in src_native[0]:
+        src_native[0]['mri_ras_t'] = mne.transforms.Transform('mri', 'ras', np.eye(4))
+    
     try:
         log.info("Reducing lead field to 448 CIMT ROIs using MNI proxy...")
         G_reduced, voxel_labels, roi_counts = reduce_leadfield_to_cimt(
