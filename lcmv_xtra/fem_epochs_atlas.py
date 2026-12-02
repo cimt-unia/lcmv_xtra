@@ -100,7 +100,7 @@ def validate_fem_anatomy(
     )
 
 
-def lcmv_beamformer_epochs_native_fem(
+def lcmv_beamformer_epochs_native_fem_atlas(
     epochs: mne.Epochs,
     ch_pos: Dict,
     subjects_dir: Path,
@@ -132,7 +132,7 @@ def lcmv_beamformer_epochs_native_fem(
     log = _setup_logger(subject_id, task, output_dir, verbose)
 
     log.info(f"{'='*60}")
-    log.info(f"FEM-BASED LCMV Epoch Source Estimation: {subject_id} - {task}")
+    log.info(f"FEM-BASED LCMV Epoch Source Estimation (Atlas): {subject_id} - {task}")
     log.info(f"{'='*60}")
 
     # 1. Load Precomputed FEM Forward Solution (With Cross-Version Workaround)
@@ -291,12 +291,12 @@ def lcmv_beamformer_epochs_native_fem(
     with open(output_dir / 'pipeline_metadata.json', 'w') as f:
         json.dump(metadata, f, indent=2)
 
-    log.info(f"FEM native epoch source estimation complete: {output_dir}")
+    log.info(f"FEM native epoch source estimation (atlas) complete: {output_dir}")
     log.info(f"{'='*60}\n")
     return metadata
 
 
-def execute_source_estimation_epochs_native_fem(
+def execute_source_estimation_epochs_native_fem_atlas(
     project_base: Path,
     subject_id: str,
     task: str,
@@ -318,7 +318,7 @@ def execute_source_estimation_epochs_native_fem(
     fwd_path: Optional[Path] = None,
     src_path: Optional[Path] = None,
 ) -> Dict:
-    """High-level orchestrator for FEM-based epoch LCMV source estimation."""
+    """High-level orchestrator for FEM-based epoch LCMV source estimation (Atlas-Before-Inverse)."""
     import lcmv_xtra
 
     project_base = Path(project_base)
@@ -326,14 +326,14 @@ def execute_source_estimation_epochs_native_fem(
     gpsc_full_path = package_dir / 'data' / 'bel_280' / 'ghw280_from_egig_old.gpsc'
 
     epochs_full_path = project_base / epochs_file_path
-    output_dir = project_base / 'derivatives' / 'lcmv' / f'{subject_id}_{task}_epochs_native_fem'
+    output_dir = project_base / 'derivatives' / 'lcmv' / f'{subject_id}_{task}_epochs_native_fem_atlas'
 
     epochs, ch_pos = load_epochs(
         epochs_file_path=epochs_full_path, gpsc_file_path=gpsc_full_path,
         subject_id=subject_id, logger=None
     )
 
-    return lcmv_beamformer_epochs_native_fem(
+    return lcmv_beamformer_epochs_native_fem_atlas(
         epochs=epochs, ch_pos=ch_pos,
         subjects_dir=subjects_dir,
         simnibs_dir=simnibs_dir,
