@@ -19,7 +19,7 @@ from scipy import signal
 from typing import List, Dict, Optional, Tuple
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from .fem_epochs_atlas import execute_source_estimation_epochs_native_fem
+from .fem_epochs_atlas import execute_source_estimation_epochs_native_fem_atlas
 from .avg_continuous_atlas import lookup_mni_coordinate
 
 logger = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ def map_custom_coords_to_atlas(
     return roi_indices, roi_names
 
 
-def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
+def _process_single_subject_custom_epochs_native_fem_atlas(args: Tuple) -> Dict:
     """Process one subject: FEM native epoch source estimation + direct extraction of mapped custom ROI indices."""
     (
         sid, epochs_path, task_name, project_base, subjects_dir, simnibs_dir,
@@ -71,7 +71,7 @@ def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
 
     try:
         # 1. Run FEM NATIVE epoch-based source estimation (yields 448 ROIs via Talairach bridging)
-        metadata = execute_source_estimation_epochs_native_fem(
+        metadata = execute_source_estimation_epochs_native_fem_atlas(
             project_base=project_base,
             subject_id=sid,
             task=task_name,
@@ -133,7 +133,7 @@ def _process_single_subject_custom_epochs_native_fem(args: Tuple) -> Dict:
         return {"subject_id": sid, "success": False, "error": str(e)}
 
 
-def save_custom_tensor_epochs_native_fem(
+def save_custom_tensor_epochs_native_fem_atlas(
     all_subject_data: List[Dict],
     task_name: str,
     output_dir: Path,
@@ -172,7 +172,7 @@ def save_custom_tensor_epochs_native_fem(
     stacked = np.transpose(stacked, (0, 2, 1, 3))
     roi_names = all_subject_data[0]['roi_names']
 
-    output_path = output_dir / f"tensor_{task_name}_custom_epochs_fem_native.npz"
+    output_path = output_dir / f"tensor_{task_name}_custom_epochs_fem_native_atlas.npz"
 
     np.savez_compressed(
         output_path,
@@ -192,7 +192,7 @@ def save_custom_tensor_epochs_native_fem(
     return output_path
 
 
-def assemble_custom_tensor_epochs_native_fem(
+def assemble_custom_tensor_epochs_native_fem_atlas(
     data_index: pd.DataFrame,
     subjects_dir: Path,
     simnibs_dir: Path,
@@ -247,12 +247,12 @@ def assemble_custom_tensor_epochs_native_fem(
     if n_jobs == -1:
         n_jobs = os.cpu_count()
 
-    logger.info(f"Processing {len(tasks)} subjects with {n_jobs} workers (FEM Volumetric Native Forward Model)...")
+    logger.info(f"Processing {len(tasks)} subjects with {n_jobs} workers (FEM Volumetric Native Forward Model - Atlas)...")
     logger.info(f"Backend: CIMT atlas-before-inverse mapped to {len(custom_roi_names)} custom ROIs via Talairach bridging")
 
     with ProcessPoolExecutor(max_workers=n_jobs) as executor:
         future_to_sid = {
-            executor.submit(_process_single_subject_custom_epochs_native_fem, task): task[0]
+            executor.submit(_process_single_subject_custom_epochs_native_fem_atlas, task): task[0]
             for task in tasks
         }
         for future in as_completed(future_to_sid):
@@ -267,7 +267,7 @@ def assemble_custom_tensor_epochs_native_fem(
                 logger.error(f"  ❌ {result['subject_id']}: {result.get('error', 'Unknown error')}")
 
     if all_subject_data:
-        return save_custom_tensor_epochs_native_fem(
+        return save_custom_tensor_epochs_native_fem_atlas(
             all_subject_data, task_name, output_dir,
             target_sfreq=target_sfreq,
         )
